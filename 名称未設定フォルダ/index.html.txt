@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>シンプル掲示板</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore-compat.js"></script>
+</head>
+<body class="bg-gray-50 text-gray-800">
+    <div id="app" class="max-w-md mx-auto min-h-screen flex flex-col">
+        <!-- ヘッダー -->
+        <header class="bg-white shadow-sm p-4 sticky top-0 z-10 flex justify-between items-center border-b">
+            <h1 class="text-xl font-bold text-indigo-600 flex items-center gap-2">
+                💬 シンプル掲示板
+            </h1>
+        </header>
+
+        <!-- メッセージリスト -->
+        <main id="message-list" class="flex-1 p-4 space-y-4 pb-40">
+            <div id="status-msg" class="text-center py-10 text-gray-400">読み込み中...</div>
+        </main>
+
+        <!-- フッター -->
+        <footer class="fixed bottom-0 left-0 right-0 bg-white border-t p-4 max-w-md mx-auto">
+            <div class="flex justify-center mb-4">
+                <a href="https://my-simple-blog-one.vercel.app" target="_blank" class="text-xs text-indigo-600 font-bold bg-indigo-50 px-3 py-1 rounded-full">
+                    🔗 ブログを表示する
+                </a>
+            </div>
+            <form id="post-form" class="flex gap-2">
+                <input type="text" id="message-input" placeholder="メッセージを入力..." class="flex-1 px-4 py-2 bg-gray-100 border-none rounded-2xl focus:ring-2 focus:ring-indigo-500 text-sm" disabled>
+                <button type="submit" id="submit-btn" class="bg-indigo-600 text-white px-4 py-2 rounded-2xl shadow-md font-bold text-sm disabled:bg-gray-300" disabled>送信</button>
+            </form>
+        </footer>
+    </div>
+
+    <script>
+        // Firebase設定（環境変数またはデフォルト値）
+        const firebaseConfig = JSON.parse(window.__firebase_config || '{}');
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+        const appId = window.__app_id || 'default-app';
+
+        const listElement = document.getElementById('message-list');
+        const statusMsg = document.getElementById('status-msg');
+        const form = document.getElementById('post-form');
+        const input = document.getElementById('message-input');
+        const submitBtn = document.getElementById('submit-btn');
+
+        let isAuthReady = false;
+
+        // データのリアルタイム監視を開始する関数
+        const startSync = () => {
+            // RULE 1: 正しいFirestoreパスを使用
+            const messagesRef = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('messages');
+            
+            // RULE 2: 複合クエリを避け、クライアント側でフィルタリング/ソートを推奨（今回は単純な降順）
+            messagesRef.orderBy('createdAt', 'desc').limit(20)
+                .onSnapshot(snapshot => {
+                    listElement.innerHTML = '';
+                    if (snapshot.empty) {
+                        listElement.innerHTML = '<div class="text-center py-10 text-gray-400">まだ投稿がありません。</div>';
+                        return;
+                    }
+                    snapshot.forEach(doc => {
+                        const data = doc.data();
+                        const div = document.createElement('div');
+                        div.className = 'bg-white p-4 rounded-2xl shadow-sm border border-gray-100 animate-in fade-in';
+                        div.innerHTML = `
+                            <p class="text-gray-800 text-sm">${data.text}</p>
+                            <p class="text-[9px] text-gray-400 text-right mt-2">${data.createdAt ? new Date(data.createdAt.seconds * 1000).toLocaleString('ja-JP') : '送信中...'}</p>
+                        `;
+                        listElement.appendChild(div);
+                    });
+                }, err => {
+                    console.error("Firestore Error:", err);
+                    statusMsg.innerText = "データの読み込み権限がありません。";
+                });
+        };
+
+        // RULE 3: 認証完了を待ってから操作を行う
+        auth.onAuthStateChanged(async (user) => {
+            if (!user) {
+                try {
+                    // カスタムトークンがある場合は優先（環境変数用）
+                    if (window.__initial_auth_token) {
+                        await auth.signInWithCustomToken(window.__initial_auth_token);
+                    } else {
+                        await auth.signInAnonymously();
+                    }
+                } catch (e) {
+                    console.error("Auth Fallback Error:", e);
+                }
+            } else {
+                console.log("Authenticated as:", user.uid);
+                isAuthReady = true;
+                input.disabled = false;
+                submitBtn.disabled = false;
+                startSync();
+            }
+        });
+
+        // 送信処理
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            const text = input.value.trim();
+            if (!text || !isAuthReady) return;
+
+            const originalText = input.value;
+            input.value = '';
+            
+            try {
+                await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('messages').add({
+                    text: text,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    uid: auth.currentUser.uid
+                });
+            } catch (err) {
+                console.error("Add Doc Error:", err);
+                input.value = originalText;
+                alert("送信に失敗しました。権限設定を確認してください。");
+            }
+        };
+    </script>
+</body>
+</html>
